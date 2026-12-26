@@ -82,3 +82,28 @@ the profile is rejected and `ready=0` is printed.
 - Do not run the exploit yet on the new device until the wide-VA pointer path
   and the 24A446 slide targets are in (milestones 2–5); a mismatched pointer
   mask or slide ends in a kernel panic, not a silent failure.
+
+## Device run: the ANE model-load budget (from the 24A446 log)
+
+The first on-device run reached the proc walk: slide pinned `0x3008c000`,
+calibration `C=0x39400`, wide-VA `allproc` reads returned tagged pointers and
+pids were read from `proc+0x60`. It then stopped with `PROC_FAIL code=-3`
+because the `kr` read-model load was refused (`replied=1 suc=0`).
+
+Cause: aned allows about 125 `loadModel` calls per `_ANEDaemonConnection`.
+Waiting does not drain that counter, and the old `krw_rotate_daemon_conn()`
+called `alloc/init` on `_ANEDaemonConnection` instead of asking the class for a
+fresh `daemonConnection`. Every `kread` is one model load (2 per proc), so a
+walk over ~500 procs spends several connections' worth of budget.
+
+Fix (ported from upstream v1.0.11):
+- `krw_new_daemon_conn()` calls `+[ _ANEDaemonConnection daemonConnection]`
+  (fallback `userDaemonConnection`) to get a real fresh connection.
+- `krw_rotate_daemon_conn()` drops the old connection, sleeps, gets a new one,
+  and (when no benign model is held) reopens the `ANEDriver` IOService user
+  client.
+- `krw_load_model_path()` rotates proactively every 72 successful loads
+  (`KRW_MODEL_PACE_LOADS`), and on refusal it backs off and rotates, creating
+  a new `_ANEModel` + sandbox extension per attempt.
+- `krw_squeeze()` is bounded by `hw.memsize/3` (max 3 GiB) and a 4 s time cap,
+  so the LZFSE leak groom cannot park gigabytes past jetsam headroom.
