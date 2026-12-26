@@ -99,7 +99,7 @@ struct lara: App {
                 IconThemeFixupView()
             }
             .onAppear {
-                let isAutorun = CommandLine.arguments.contains("-autorun") || CommandLine.arguments.contains("-primtest") || CommandLine.arguments.contains("-rcprobe") || CommandLine.arguments.contains("-rctest") || CommandLine.arguments.contains("-rcdump2") || CommandLine.arguments.contains("-rcdump3") || CommandLine.arguments.contains("-lifetest")
+                let isAutorun = CommandLine.arguments.contains("-autorun") || CommandLine.arguments.contains("-primtest") || CommandLine.arguments.contains("-rcprobe") || CommandLine.arguments.contains("-rctest") || CommandLine.arguments.contains("-rcdump2") || CommandLine.arguments.contains("-rcdump3") || CommandLine.arguments.contains("-lifetest") || CommandLine.arguments.contains("-profilediag")
                 gAutorunMode = isAutorun
                 if isAutorun {
                     let docsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!.path
@@ -125,14 +125,26 @@ struct lara: App {
                 _ = RemoteProfileUpdater.shared.ensureProfileForStartup()
                 offsets_init()
                 init_offsets()
+                lara_profile_diag_print()
+                globallogger.log(String(cString: lara_profile_diag_line()))
                 if !CommandLine.arguments.contains("-profiletest") && !CommandLine.arguments.contains("-profilenet") {
                     RemoteProfileUpdater.shared.startAsync()
                 }
                 iconthememgr.startPendingFixupIfPossible()
                 // beautiful name root
                 // thanks
-                mgr.hasOffsets = emergencyfixfunctiontobereplacedlateronquestionmark()
+                // Offsets now come from the signed profile; the legacy kernelcache
+                // (XPF) path is only used when no profile could be selected.
+                mgr.hasOffsets = lara_profile_ready() || emergencyfixfunctiontobereplacedlateronquestionmark()
                 if isAutorun {
+                        if CommandLine.arguments.contains("-profilediag") {
+                            lara_profile_diag_print()
+                            let ok = lara_profile_ready()
+                            print("[profilediag] ready=\(ok ? 1 : 0)")
+                            fflush(stdout)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exit(ok ? 0 : 1) }
+                            return
+                        }
                         if CommandLine.arguments.contains("-profiletest") {
                             let ok = RemoteProfileUpdater.shared.runSelfTest()
                             print("[profiletest] exit=\(ok ? 0 : 1)")

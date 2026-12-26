@@ -7,18 +7,26 @@ mkdir -p build
 echo "Build Started!"
 echo
 
-xcodebuild \
-  -project lara.xcodeproj \
-  -scheme lara \
-  -configuration Debug \
-  -sdk iphoneos \
-  -arch arm64e \
-  CODE_SIGNING_ALLOWED=NO \
-  CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGN_IDENTITY="" \
-  CODE_SIGN_ENTITLEMENTS="Config/lara.entitlements" \
-  archive \
-  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | xcpretty
+XCODEBUILD_ARGS=(
+  -project lara.xcodeproj
+  -scheme lara
+  -configuration Debug
+  -sdk iphoneos
+  -arch arm64e
+  CODE_SIGNING_ALLOWED=NO
+  CODE_SIGNING_REQUIRED=NO
+  CODE_SIGN_IDENTITY=""
+  CODE_SIGN_ENTITLEMENTS="Config/lara.entitlements"
+  archive
+  -archivePath "$PWD/build/lara.xcarchive"
+)
+
+BUILD_LOG="$PWD/build/xcodebuild.log"
+if command -v xcpretty >/dev/null 2>&1; then
+  xcodebuild "${XCODEBUILD_ARGS[@]}" 2>&1 | tee "$BUILD_LOG" | xcpretty
+else
+  xcodebuild "${XCODEBUILD_ARGS[@]}" 2>&1 | tee "$BUILD_LOG"
+fi
 
 APP_PATH="$PWD/build/lara.xcarchive/Products/Applications/lara.app"
 if [ ! -d "$APP_PATH" ]; then

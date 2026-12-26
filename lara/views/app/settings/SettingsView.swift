@@ -50,6 +50,53 @@ struct SettingsView: View {
     
     @AppStorage("rcDockUnlimited") private var rcDockUnlimited: Bool = false
     
+    private var deviceProfileSection: some View {
+        let machine = String(cString: lara_profile_current_machine())
+        let build = String(cString: lara_profile_current_build())
+        let ready = lara_profile_ready()
+        let sel = "\(String(cString: lara_profile_selected_machine()))/\(String(cString: lara_profile_selected_build()))"
+        let src = String(cString: lara_profile_selected_source())
+        return Section {
+            LabeledContent("Device") {
+                profmono("\(machine) / \(build)")
+            }
+            if ready {
+                LabeledContent("Profile") { profmono(sel) }
+                LabeledContent("Source") { profmono(src) }
+                LabeledContent("Kernel base") {
+                    profmono(String(format: "0x%llx", lara_profile_static_kernel_base()))
+                }
+                LabeledContent("Address space") {
+                    profmono("\(lara_profile_va_bits())-bit \(lara_profile_is_wide_va() ? "wide" : "classic")")
+                }
+                LabeledContent("Slide pin") {
+                    profmono("\(lara_profile_slide_candidate_count()) candidates")
+                }
+                LabeledContent("ANE template") {
+                    profmono(lara_profile_ane_template_valid() ? "present" : "missing")
+                }
+                LabeledContent("Offsets") {
+                    profmono("\(lara_profile_offset_count())/\(lara_profile_offset_count())")
+                }
+            } else {
+                Text("No signed offsets profile for this device/build")
+                    .foregroundColor(.red)
+            }
+            Button("Copy Diagnostics") {
+                UIPasteboard.general.string = String(cString: lara_profile_diag_line())
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        } header: {
+            HeaderLabel(text: "Device Profile", icon: "iphone")
+        }
+    }
+    
+    private func profmono(_ s: String) -> some View {
+        Text(s)
+            .font(.system(.subheadline, design: .monospaced))
+            .foregroundColor(.secondary)
+    }
+    
     var body: some View {
         NavigationStack {
             List {
@@ -57,6 +104,8 @@ struct SettingsView: View {
                     AppInfoCell()
                     NavigationLink("Credits", destination: CreditsView())
                 }
+                
+                deviceProfileSection
                 
                 Section(header: HeaderLabel(text: "Exploit", icon: "ant")) {
                     Picker("", selection: $selectedMethod) {
