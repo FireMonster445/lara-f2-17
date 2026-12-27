@@ -298,13 +298,21 @@ class Logger: ObservableObject {
         let url = docs.appendingPathComponent("lara.log")
         logfileurl = url
         
-        if FileManager.default.fileExists(atPath: url.path) {
-            try? FileManager.default.removeItem(at: url)
+        // Keep the previous session's log (it is what survives a kernel panic /
+        // reboot during the exploit) instead of wiping the file on every launch.
+        var previous: [String] = []
+        if let old = try? String(contentsOf: url, encoding: .utf8), !old.isEmpty {
+            previous = old.components(separatedBy: "\n").filter { !$0.isEmpty }
+            if previous.count > 1500 {
+                previous = Array(previous.suffix(1500))
+            }
         }
         
-        FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [
-            FileAttributeKey.protectionKey: FileProtectionType.none
-        ])
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [
+                FileAttributeKey.protectionKey: FileProtectionType.none
+            ])
+        }
         
         logfilehandle = try? FileHandle(forWritingTo: url)
         try? logfilehandle?.seekToEnd()
@@ -312,10 +320,10 @@ class Logger: ObservableObject {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let separator = "lara started: \(formatter.string(from: Date()))"
-        self.logs = [separator]
+        self.logs = previous + [separator]
         self.lastwasdivider = true
         
-        if let data = (separator + "\n").data(using: .utf8) {
+        if let data = ("\n" + separator + "\n").data(using: .utf8) {
             try? logfilehandle?.write(contentsOf: data)
             try? logfilehandle?.synchronize()
         }

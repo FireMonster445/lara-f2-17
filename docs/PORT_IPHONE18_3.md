@@ -107,3 +107,25 @@ Fix (ported from upstream v1.0.11):
   a new `_ANEModel` + sandbox extension per attempt.
 - `krw_squeeze()` is bounded by `hw.memsize/3` (max 3 GiB) and a 4 s time cap,
   so the LZFSE leak groom cannot park gigabytes past jetsam headroom.
+
+## Device run: reboot after the v1.0.11 port
+
+With that build the phone rebooted (kernel panic) during the run. Two parts
+of the upstream v1.0.11 change are unsafe on this wide-VA build:
+
+- Closing and reopening the `ANEDriver` IOService client (`IOServiceClose(gConn)`)
+  while `aned` still holds programs in its post-unload window can fault inside
+  the ANE kext; the same symptom is reported upstream for other wide-VA phones.
+- The bounded squeeze (memsize cap + 4 s time bound) takes a different
+  allocation profile from the 24A435 groom.
+
+This fork therefore:
+- rotates only the `_ANEDaemonConnection` and *retires* the old object in
+  `gRetiredConns` instead of releasing it, never touching `gConn`;
+- restores the original squeeze loop (fill until `avail <= margin + chunk`,
+  no memsize cap, no in-loop progress callback);
+- writes every `[libkrw]` milestone line (and the self-test lines) straight to
+  `Documents/lara.log` with `fsync`, plus the last milestone to
+  `Documents/krw_stage.txt`, so the last line before a panic is on disk;
+- `Logger.setuplogfile()` keeps the previous session's log across launches
+  instead of deleting `lara.log` at app start.
