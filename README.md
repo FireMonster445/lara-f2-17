@@ -3,10 +3,10 @@
   <h1>lara-f2</h1>
   <p><b>Profile-driven ANE F2 plane-ID kernel R/W customization toolbox.</b><br>
   iOS 27.0 – 27.2.1 · 41 devices / 701 builds in the auto-offsets DB · data-only libkrw backend</p>
-  <p><b>Release v1.0.17 (18)</b> —
-    <a href="https://github.com/Ping-2o/lara-f2/releases/tag/v1.0.17"><code>lara-f2.ipa</code></a> ·
-    <a href="https://github.com/Ping-2o/lara-f2/releases/tag/v1.0.17"><code>lara-f2.ipa.sha256</code></a> ·
-    <a href="https://github.com/Ping-2o/lara-f2/releases">All releases</a> ·
+  <p><b>Fork build: lara-f2 v1.0.23 (24)</b> — verified on <b>iPhone 17 (iPhone18,3) / iOS 27.0.1 (24A446)</b><br>
+    <a href="https://github.com/FireMonster445/lara-f2-17/releases/tag/nightly"><code>lara.ipa</code></a> ·
+    <a href="#this-fork-iphone-17-iphone183--ios-2701-24a446">This fork</a> ·
+    <a href="https://github.com/Ping-2o/lara-f2/releases">Upstream releases</a> ·
     <a href="https://github.com/Ping-2o/lara-f2/issues">Issues</a></p>
   <p>
     <a href="#what-is-lara-f2">What is lara-f2</a> •
@@ -24,6 +24,44 @@
 > shipped firmware, for coordinated disclosure. lara-f2 is a **data-only** kernel R/W port:
 > no read-only-zone writes, no kernel code execution, no persistence. Read the
 > [disclaimer](#disclaimer--authorized-research) before building or running anything.
+
+---
+
+## This fork: iPhone 17 (iPhone18,3) / iOS 27.0.1 (24A446)
+
+[FireMonster445/lara-f2-17](https://github.com/FireMonster445/lara-f2-17) is a fork of
+[Ping-2o/lara-f2](https://github.com/Ping-2o/lara-f2) that brings the exploit up on the
+**iPhone 17 (`iPhone18,3`) on iOS 27.0.1 (`24A446`)**. It is merged with upstream **v1.0.23**
+(`700a522`), and `Run Exploit` completes on that device.
+
+What this fork adds on top of upstream:
+
+* **Bundled signed profile** — `lara/remote_profiles/iphone18,3-24a446.signed.json` ships in
+  the app bundle. `lara_profile_init()` selects verified cache → bundled envelope → fail
+  closed, so the first launch works even without the profile Worker; both paths run the same
+  Ed25519 + completeness checks. The log shows `source=bundled-signed` when it is used.
+* **Device diagnostics** — a launch log line, Settings → Device Profile and the `-profilediag`
+  CLI mode show the device machine/build, selected profile and source, VA width, kernel base,
+  slide-pin candidates, ANE template presence and offset count (68/68 for 24A446).
+* **Crash-proof logging** — `Logger.setuplogfile()` keeps the previous session in `lara.log`
+  across launches, and the `[libkrw]` / `[selftest]` milestone lines are written and `fsync`ed
+  straight to `Documents/lara.log`, with the last milestone also in `Documents/krw_stage.txt`.
+  A kernel panic no longer loses the log: open the app once after a reboot and send
+  `lara.log`.
+* **ANE model-load budget** — the daemon connection is rotated every 72 model loads (and on
+  refusal, with back-off), and retired `_ANEDaemonConnection` objects are kept in
+  `gRetiredConns` instead of being released while `aned` still has programs unloading.
+* **Slide pin on iPhone 17** — upstream v1.0.12+ park/harvest pin with the v1.0.19/v1.0.22
+  vote checks, 42-bit wide-VA / top-byte-tag pointer handling (v1.0.9) and the signed-profile
+  scratch cell for the self-test and socket carrier (v1.0.13).
+* **CI and releases** — the `build` workflow runs on `macos-15-intel`, and
+  `scripts/build_ipa.sh` falls back to ad-hoc `codesign` when `ldid` is not installed. Every
+  push to `main` updates the fork's
+  [`nightly`](https://github.com/FireMonster445/lara-f2-17/releases/tag/nightly) release with
+  the latest `lara.ipa`.
+
+Full bring-up notes, device logs and the story of each fix are in
+[`docs/PORT_IPHONE18_3.md`](docs/PORT_IPHONE18_3.md).
 
 ---
 
@@ -136,6 +174,7 @@ Deep dives:
 | | |
 |---|---|
 | **Reference device** | iPhone 16e (`iPhone17,5`, arm64e, T8140) — iOS 27.0 RC `24A435` |
+| **Verified by this fork** | **iPhone 17 (`iPhone18,3`) — iOS 27.0.1 `24A446`**: `Run Exploit` completes end to end ([docs/PORT_IPHONE18_3.md](docs/PORT_IPHONE18_3.md)) |
 | **Supported iOS** | **27.0 – 27.2.1** (including 27.0 beta 1 `24A5355q`, 27.0 `24A435`/`24A437`, 27.0.1 `24A446`, 27.2 `24B119`, 27.2.1 `24B156`, plus other 27.x builds covered by the DB) |
 | **Devices** | **41+ devices / 701+ builds** in the signed profile DB (iPhones and iPads, H11–H18 ANE families; 39-bit classic and 42-bit wide VA) |
 | **Profile source** | https://lara-f2.pages.dev/v1/profile/`<machine>`/`<build>`.json (Ed25519-signed, local cache) |
@@ -151,7 +190,15 @@ update is required because profiles are fetched remotely.
 
 ## Install
 
-**Release v1.0.17**: download `lara-f2.ipa` and `lara-f2.ipa.sha256` from
+**This fork (iPhone 17 / 24A446)** — download `lara.ipa` from the fork's
+[`nightly` release](https://github.com/FireMonster445/lara-f2-17/releases/tag/nightly)
+(direct link:
+<https://github.com/FireMonster445/lara-f2-17/releases/download/nightly/lara.ipa>). It is an
+**ad-hoc signed** build (`com.roooot.lara`, version `1.0.23 (24)`); re-sign it with your own
+Apple ID using Sideloadly, AltStore or ESign and install it. The release is rebuilt from
+`main` on every push, so it always carries the newest build.
+
+**Upstream lara-f2** — download `lara-f2.ipa` and `lara-f2.ipa.sha256` from
 [GitHub Releases](https://github.com/Ping-2o/lara-f2/releases/tag/v1.0.17).
 
 ```bash
@@ -159,7 +206,7 @@ shasum -a 256 lara-f2.ipa
 # compare with lara-f2.ipa.sha256
 ```
 
-The attached IPA is an **unsigned** Release build (`com.roooot.lara`, version `1.0.17 (18)`).
+The upstream attached IPA is an **unsigned** Release build (`com.roooot.lara`, version `1.0.17 (18)`).
 Re-sign it with your own team/bundle identifier (or build from source), then install with
 `devicectl`, AltStore, or TrollStore:
 
@@ -175,8 +222,10 @@ app can fetch and cache the signed profile for your exact device/build.
 
 ## Build
 
-Requirements: macOS with Xcode and the iOS SDK; optional `ldid` for the upstream packaging
-script. The app target deploys to iOS 16.0+ and links `IOKit`.
+Requirements: macOS with Xcode and the iOS SDK. `scripts/build_ipa.sh` signs with `ldid` when
+it is installed and otherwise falls back to ad-hoc `codesign` with `Config/lara.entitlements`;
+`ipabuild.sh` is kept for upstream provenance. The app target deploys to iOS 16.0+ and links
+`IOKit`.
 
 ```bash
 # unsigned Release verification build
@@ -228,7 +277,8 @@ lara/
   views/                        SwiftUI screens (app, tweaks, file manager, settings)
   PartyUI/                      reusable UI components
   en.lproj / zh-Hans.lproj / zh-Hant.lproj   Localizable.strings (English, Simplified, Traditional)
-docs/                           EXPLOITATION, POST_EXPLOIT_SBX_VFS, LIBKRW_API, REMOTECALL, ...
+  remote_profiles/                bundled signed profile for iPhone 17 / 24A446 (fork)
+docs/                           EXPLOITATION, POST_EXPLOIT_SBX_VFS, LIBKRW_API, REMOTECALL, PORT_IPHONE18_3, ...
 scripts/, lara.xcodeproj        build files
 ```
 
@@ -266,8 +316,13 @@ scripts/, lara.xcodeproj        build files
 
 ---
 
-## Known issues & limitations (v1.0.21)
+## Known issues & limitations (v1.0.23)
 
+- **iPhone 17 / 24A446 — fixed in this fork.** The pre-v1.0.12 churn-based slide pin never
+  reached the vote threshold on this build and panicked the kernel after ~4,000 loops
+  (the phone rebooted). Merging upstream v1.0.23 — park/harvest pin, scratch-cell self-test,
+  slide-pin vote checks — makes `Run Exploit` complete on iPhone 17 / iOS 27.0.1. The fork
+  keeps crash-proof logging (`lara.log`, `krw_stage.txt`) so any future failure leaves a log.
 - **App black screen / frozen after respring, close, or reopen (issues #45, #43, #55).**
   A successful exploit leaves kernel state that can wedge the app/SpringBoard on later
   launches; v1.0.21 adds a lifecycle mitigation (transient `inactive` no longer tears down
