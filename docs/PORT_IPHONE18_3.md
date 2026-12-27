@@ -129,3 +129,44 @@ This fork therefore:
   `Documents/krw_stage.txt`, so the last line before a panic is on disk;
 - `Logger.setuplogfile()` keeps the previous session's log across launches
   instead of deleting `lara.log` at app start.
+
+## Device run: panic inside the slide-pin churn loop (fixed by upstream v1.0.12+)
+
+The next run (restored squeeze, retired daemon connections, durable logging)
+logged the full pin stage and then stopped between loop 3936 and loop 3968:
+
+```
+[libkrw] squeeze begin avail=3304MB cap=3312MB
+[libkrw] pin: lzfse trigger ready squeeze=2944MB avail=385MB
+[libkrw] pin loop=0 churn done made=512 ok=512 kr=0x0
+...
+[libkrw] leak loop=32 best=0xcd3d4000 cnt=2 mask=0x8 second=2 reads=256 nz=1393651
+...
+[libkrw] leak loop=3936 best=0x941b0000 cnt=3 mask=0x8 second=2 reads=31488 nz=8012400
+```
+
+So neither connection rotation nor the squeeze teardown was at fault: the
+panic happened during the pin loop itself. Unlike the first run (pinned at
+loop 556, hits=12, mask=0xf), this one never reached the 12-hit / 4-candidate
+threshold in ~4000 loops and required ~2M `sel0` calls with 512 churn threads
+per loop before the kernel panicked.
+
+Upstream fixed this class of failure after v1.0.11:
+- v1.0.12: park/harvest slide pin (park 800 threads on pipe reads, run sel0 on
+  a budgeted subset, harvest freed kernel stacks on the stack_collect tick)
+  instead of the endless churn loop, plus low-nibble MTE tag handling;
+- v1.0.13: signed-profile scratch cell for selftest and socket carrier
+  (removes the wide-VA PAC panic);
+- v1.0.14–v1.0.20: wide-VA procbyname/RemoteCall fixes and compiler-clone
+  transport for other ANE subtypes;
+- v1.0.19/v1.0.22: slide-pin mask coverage, high-confidence timeout fallback
+  and full low-VA check to reject false votes.
+
+This fork now merges upstream `v1.0.23` (700a522), keeping:
+- the bundled `iPhone18,3` / `24A446` signed profile and device diagnostics
+  (`lara_profile_load_bundled_signed`, `lara_profile_diag_line`);
+- durable `lara.log` / `krw_stage.txt` logging (`Logger.swift`, `libkrw.m`);
+- the ad-hoc `codesign` fallback in `scripts/build_ipa.sh` and the
+  `macos-15-intel` CI runner;
+- retired `_ANEDaemonConnection` objects in `gRetiredConns`;
+- upstream's bounded squeeze (the park/harvest pin needs it).

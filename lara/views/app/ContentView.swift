@@ -149,8 +149,9 @@ struct ContentView: View {
                         }
                     }) {
                         Button("Initialize System", action: {
-                            mgr.vfsinit()
-                            mgr.sbxescape()
+                            mgr.vfsinit { _ in
+                                mgr.sbxescape()
+                            }
                         })
                         .disabled(!mgr.hasOffsets || !mgr.dsready || mgr.vfsrunning || mgr.sbxrunning || (mgr.vfsready && mgr.sbxready))
                     }
@@ -250,7 +251,7 @@ struct ContentView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     if let error = mgr.rcLastError ?? mgr.sbProc?.lastError {
-                        Text("Error: \(error)")
+                        Text(LF("Error: %@", String(describing: error)))
                             .foregroundColor(.red)
                     }
                     if RemoteCall.isLiveContainerRuntime() && !RemoteCall.isLiveProcessRuntime() {

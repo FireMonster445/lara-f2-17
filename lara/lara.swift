@@ -41,7 +41,7 @@ struct lara: App {
             toggleka()
         }
         
-        if !CommandLine.arguments.contains("-lifetest") {
+        if !CommandLine.arguments.contains("-lifetest") && !CommandLine.arguments.contains("-sysinit") && !CommandLine.arguments.contains("-sigtermtest") {
             globallogger.capture()
         }
     }
@@ -99,7 +99,7 @@ struct lara: App {
                 IconThemeFixupView()
             }
             .onAppear {
-                let isAutorun = CommandLine.arguments.contains("-autorun") || CommandLine.arguments.contains("-primtest") || CommandLine.arguments.contains("-rcprobe") || CommandLine.arguments.contains("-rctest") || CommandLine.arguments.contains("-rcdump2") || CommandLine.arguments.contains("-rcdump3") || CommandLine.arguments.contains("-lifetest") || CommandLine.arguments.contains("-profilediag")
+                let isAutorun = CommandLine.arguments.contains("-autorun") || CommandLine.arguments.contains("-primtest") || CommandLine.arguments.contains("-rcprobe") || CommandLine.arguments.contains("-rctest") || CommandLine.arguments.contains("-rcdump2") || CommandLine.arguments.contains("-rcdump3") || CommandLine.arguments.contains("-lifetest") || CommandLine.arguments.contains("-profilediag") || CommandLine.arguments.contains("-sysinit") || CommandLine.arguments.contains("-sigtermtest") || CommandLine.arguments.contains("-doubleinit")
                 gAutorunMode = isAutorun
                 if isAutorun {
                     let docsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!.path
@@ -191,8 +191,86 @@ struct lara: App {
                                                     fflush(stdout)
                                                     mgr.respring()
                                                 }
+                                            } else {
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                                    print("[lifetest] teardown+exit")
+                                                    fflush(stdout)
+                                                    mgr.teardownForLifecycle(reason: "lifetest-done", reinitAfter: false)
+                                                    exit(0)
+                                                }
                                             }
                                         }
+                                    }
+                                    return
+                                }
+                                if CommandLine.arguments.contains("-doubleinit") {
+                                    print("[doubleinit] ds_run success=\(success ? 1 : 0) dsready=\(mgr.dsready)")
+                                    fflush(stdout)
+                                    if !success {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exit(1) }
+                                        return
+                                    }
+                                    DispatchQueue.global(qos: .userInitiated).async {
+                                        let vr1 = vfs_init()
+                                        let sr1 = sbx_escape(ds_get_our_proc())
+                                        print("[doubleinit] first vfs=\(vr1) ready=\(vfs_isready()) sbx=\(sr1)")
+                                        fflush(stdout)
+                                        ds_fini()
+                                        usleep(500_000)
+                                        let r2 = ds_run()
+                                        let vr2 = vfs_init()
+                                        let sr2 = sbx_escape(ds_get_our_proc())
+                                        print("[doubleinit] second ds_run=\(r2) vfs=\(vr2) ready=\(vfs_isready()) sbx=\(sr2)")
+                                        fflush(stdout)
+                                        DispatchQueue.main.async {
+                                            mgr.teardownForLifecycle(reason: "doubleinit-done", reinitAfter: false, waitSeconds: 10)
+                                            exit((r2 == 0 && vr2 == 0 && sr2 == 0) ? 0 : 2)
+                                        }
+                                    }
+                                    return
+                                }
+                                if CommandLine.arguments.contains("-sysinit") {
+                                    print("[sysinit] ds_run success=\(success ? 1 : 0) dsready=\(mgr.dsready)")
+                                    fflush(stdout)
+                                    if !success {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exit(1) }
+                                        return
+                                    }
+                                    let sysCb: @convention(c) (UnsafePointer<CChar>?) -> Void = { msg in
+                                        if let msg = msg {
+                                            print("\(String(cString: msg))")
+                                            fflush(stdout)
+                                        }
+                                    }
+                                    vfs_setlogcallback(sysCb)
+                                    sbx_setlogcallback(sysCb)
+                                    DispatchQueue.global(qos: .userInitiated).async {
+                                        print("[sysinit] running vfs_init sequentially")
+                                        fflush(stdout)
+                                        let vr = vfs_init()
+                                        print("[sysinit] vfs_init rc=\(vr) vfs_isready=\(vfs_isready())")
+                                        fflush(stdout)
+                                        usleep(500_000)
+                                        print("[sysinit] running sbx_escape sequentially")
+                                        fflush(stdout)
+                                        let sr = sbx_escape(ds_get_our_proc())
+                                        print("[sysinit] sbx_escape rc=\(sr)")
+                                        fflush(stdout)
+                                        usleep(2_000_000)
+                                        DispatchQueue.main.async {
+                                            print("[sysinit] teardown+exit")
+                                            fflush(stdout)
+                                            mgr.teardownForLifecycle(reason: "sysinit-done", reinitAfter: false)
+                                            exit((vr == 0 && sr == 0) ? 0 : 2)
+                                        }
+                                    }
+                                    return
+                                }
+                                if CommandLine.arguments.contains("-sigtermtest") && success {
+                                    print("[sigtermtest] raising SIGTERM after init")
+                                    fflush(stdout)
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                        raise(SIGTERM)
                                     }
                                     return
                                 }
@@ -357,21 +435,23 @@ struct lara: App {
     private func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .inactive:
-            print("[lifecycle] scene inactive")
+            // Transient inactive (app switcher, Control Center, notification
+            // shade, respring transition) must not tear down kernel state:
+            // doing so forced a full re-init on return and exhausted the ANE
+            // program budget. Real suspension arrives as .background below.
+            print("[lifecycle] scene inactive (state preserved)")
             fflush(stdout)
-            if !CommandLine.arguments.contains("-lifetest") { globallogger.stopcapture() }
-            handlebg("inactive")
 
         case .background:
             print("[lifecycle] scene background")
             fflush(stdout)
-            if !CommandLine.arguments.contains("-lifetest") { globallogger.stopcapture() }
+            if !CommandLine.arguments.contains("-lifetest") && !CommandLine.arguments.contains("-sysinit") && !CommandLine.arguments.contains("-sigtermtest") { globallogger.stopcapture() }
             handlebg("background")
 
         case .active:
             print("[lifecycle] scene active")
             fflush(stdout)
-            if !CommandLine.arguments.contains("-lifetest") { globallogger.capture() }
+            if !CommandLine.arguments.contains("-lifetest") && !CommandLine.arguments.contains("-sysinit") && !CommandLine.arguments.contains("-sigtermtest") { globallogger.capture() }
             iconthememgr.startPendingFixupIfPossible()
             mgr.handleSceneBecameActive()
 
@@ -384,10 +464,24 @@ struct lara: App {
         print("[lifecycle] handlebg start reason=\(reason) dsrunning=\(mgr.dsrunning) dsready=\(mgr.dsready) rcready=\(mgr.rcready) inFlight=\(mgr.lifecycleTeardownInFlight)")
         fflush(stdout)
         mgr.sceneIsActive = false
-        // Perform cleanup synchronously (bounded by the semaphore timeout in
-        // laramgr) so the socket carrier and RemoteCall exception state are
-        // torn down before iOS suspends the process.
-        mgr.teardownForLifecycle(reason: reason)
+        // Ask iOS for extra execution time so cleanupQueue can finish
+        // destroying RemoteCall and restoring the socket carrier before the
+        // app is suspended. Without this, a >3s teardown could be frozen
+        // mid-cleanup and leave SpringBoard/lara wedged until reboot.
+        var bgTask = UIBackgroundTaskIdentifier.invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(
+            withName: "lara-lifecycle-teardown", expirationHandler: {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            })
+        mgr.teardownForLifecycle(reason: reason, completion: {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }, reinitAfter: true, waitSeconds: 8.0)
         print("[lifecycle] handlebg returned")
         fflush(stdout)
     }

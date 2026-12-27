@@ -102,6 +102,9 @@ final class laramgr: ObservableObject {
     var wasRcReadyBeforeLifecycle = false
     var pendingTeardownReason: String?
     var pendingTeardownCompletion: (() -> Void)?
+    var pendingTeardownReinitAfter: Bool = true
+    var pendingTeardownWaitSeconds: Double = 3.0
+    var respringInProgress: Bool = false
     
     static let shared = laramgr()
     static let fontpath = "/System/Library/Fonts/Core/SFUI.ttf"
@@ -122,7 +125,17 @@ final class laramgr: ObservableObject {
             let why = dsrunning ? "exploit already running" : "lifecycle teardown in progress"
             print("[run] blocked: \(why)")
             fflush(stdout)
-            dsstatus = dsrunning ? "Exploit already running" : "Lifecycle teardown in progress — tap Run again"
+            dsstatus = dsrunning ? L("Exploit already running") : L("Lifecycle teardown in progress — tap Run again")
+            completion?(false)
+            return
+        }
+        guard lara_profile_ready() else {
+            dsattempted = true
+            dsfailed = true
+            dsstatus = L("Unsupported device or iOS build: no signed profile available")
+            print("[run] blocked: no signed profile for this device/build")
+            fflush(stdout)
+            logmsg("(offs) no signed profile for this device/build; exploit disabled gracefully")
             completion?(false)
             return
         }
@@ -131,7 +144,7 @@ final class laramgr: ObservableObject {
         dsfailed = false
         dsattempted = true
         dsprogress = 0.0
-        dsstatus = "Starting exploit"
+        dsstatus = L("Starting exploit")
         log = ""
         print("[run] starting exploit")
         fflush(stdout)
@@ -156,7 +169,7 @@ final class laramgr: ObservableObject {
             guard let statusCStr else { return }
             let status = String(cString: statusCStr)
             DispatchQueue.main.async {
-                laramgr.shared.dsstatus = status
+                laramgr.shared.dsstatus = localizedStatus(status)
             }
         }
         
@@ -183,7 +196,7 @@ final class laramgr: ObservableObject {
                 } else {
                     self.dsfailed = true
                     if self.dsstatus.isEmpty {
-                        self.dsstatus = "Exploit failed (code \(result))"
+                        self.dsstatus = LF("Exploit failed (code %d)", result)
                     }
                     print("[run] exploit failed result=\(result) status=\(self.dsstatus)")
                     fflush(stdout)
@@ -195,9 +208,15 @@ final class laramgr: ObservableObject {
                 completion?(success)
                 if let reason = self.pendingTeardownReason {
                     let pendingCompletion = self.pendingTeardownCompletion
+                    let pendingReinit = self.pendingTeardownReinitAfter
+                    let pendingWait = self.pendingTeardownWaitSeconds
                     self.pendingTeardownReason = nil
                     self.pendingTeardownCompletion = nil
-                    self.performLifecycleTeardown(reason: reason, completion: pendingCompletion)
+                    self.pendingTeardownReinitAfter = true
+                    self.pendingTeardownWaitSeconds = 3.0
+                    self.performLifecycleTeardown(reason: reason, completion: pendingCompletion,
+                                                  reinitAfter: pendingReinit,
+                                                  waitSeconds: pendingWait)
                 }
             }
         }
@@ -206,7 +225,7 @@ final class laramgr: ObservableObject {
     func cancelRun() {
         guard dsrunning else { return }
         ds_request_cancel()
-        dsstatus = "Cancelling..."
+        dsstatus = L("Cancelling...")
         print("[run] cancel requested")
         fflush(stdout)
         logmsg("(ds) cancel requested")
@@ -246,27 +265,42 @@ final class laramgr: ObservableObject {
     }
 
     func respring() {
-        guard !showrespring else { return }
-        logmsg("(respring) starting")
-        // Tear down KRW/RemoteCall before SpringBoard resprings so no socket
-        // carrier, exception port, or parked target thread survives the
-        // respring.  The web overlay is one-shot and auto-clears so a stuck
-        // black WKWebView can never cover the app after returning.
-        teardownForLifecycle(reason: "respring")
-        showrespring = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            guard let self else { return }
-            if self.showrespring {
-                self.showrespring = false
-                self.logmsg("(respring) overlay cleared")
+        guard !showrespring, !respringInProgress else { return }
+        if lifecycleTeardownInFlight {
+            logmsg("(respring) waiting for lifecycle teardown to finish...")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.respring()
             }
+            return
         }
+        respringInProgress = true
+        logmsg("(respring) preparing: tearing down RemoteCall and carrier first")
+        // Never trigger the respring overlay until cleanupQueue has finished
+        // destroying RemoteCall and the socket carrier.  If an exploit run is
+        // active, teardown is deferred until the cancelled run exits, then the
+        // completion below shows the overlay.  Do not auto-reinit after a
+        // respring.
+        teardownForLifecycle(reason: "respring", completion: { [weak self] in
+            guard let self else { return }
+            self.respringInProgress = false
+            guard !self.lifecycleTeardownInFlight else { return }
+            self.logmsg("(respring) teardown complete; triggering respring overlay")
+            self.showrespring = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self else { return }
+                if self.showrespring {
+                    self.showrespring = false
+                    self.logmsg("(respring) overlay cleared")
+                }
+            }
+        }, reinitAfter: false, waitSeconds: 10.0)
     }
 
     // MARK: - App lifecycle teardown / foreground re-init
 
-    func teardownForLifecycle(reason: String, completion: (() -> Void)? = nil) {
-        print("[lifecycle] teardownForLifecycle reason=\(reason) inFlight=\(lifecycleTeardownInFlight) dsrunning=\(dsrunning) dsready=\(dsready) rcready=\(rcready)")
+    func teardownForLifecycle(reason: String, completion: (() -> Void)? = nil,
+                              reinitAfter: Bool = true, waitSeconds: Double = 3.0) {
+        print("[lifecycle] teardownForLifecycle reason=\(reason) inFlight=\(lifecycleTeardownInFlight) dsrunning=\(dsrunning) dsready=\(dsready) rcready=\(rcready) reinit=\(reinitAfter)")
         fflush(stdout)
         if lifecycleTeardownInFlight {
             logmsg("lifecycle teardown already in flight (\(reason))")
@@ -276,14 +310,18 @@ final class laramgr: ObservableObject {
         if dsrunning {
             pendingTeardownReason = reason
             pendingTeardownCompletion = completion
+            pendingTeardownReinitAfter = reinitAfter
+            pendingTeardownWaitSeconds = waitSeconds
             ds_request_cancel()
             logmsg("lifecycle teardown deferred until exploit init exits (\(reason))")
             return
         }
-        performLifecycleTeardown(reason: reason, completion: completion)
+        performLifecycleTeardown(reason: reason, completion: completion,
+                                 reinitAfter: reinitAfter, waitSeconds: waitSeconds)
     }
 
-    private func performLifecycleTeardown(reason: String, completion: (() -> Void)? = nil) {
+    private func performLifecycleTeardown(reason: String, completion: (() -> Void)? = nil,
+                                          reinitAfter: Bool = true, waitSeconds: Double = 3.0) {
         guard !lifecycleTeardownInFlight else {
             completion?()
             return
@@ -292,8 +330,13 @@ final class laramgr: ObservableObject {
         lifecycleGeneration &+= 1
         let hadDs = dsready || ds_is_ready()
         let hadRc = rcready || rcrunning || sbProc != nil || ytProc != nil
-        if hadDs { wasDsReadyBeforeLifecycle = true }
-        if hadRc { wasRcReadyBeforeLifecycle = true }
+        if reinitAfter {
+            if hadDs { wasDsReadyBeforeLifecycle = true }
+            if hadRc { wasRcReadyBeforeLifecycle = true }
+        } else {
+            wasDsReadyBeforeLifecycle = false
+            wasRcReadyBeforeLifecycle = false
+        }
         let proc = sbProc
         let yt = ytProc
         sbProc = nil
@@ -327,13 +370,31 @@ final class laramgr: ObservableObject {
             fflush(stdout)
             sem.signal()
         }
-        let waitResult = sem.wait(timeout: .now() + 3.0)
-        print("[lifecycle] perform teardown wait=\(waitResult == .success ? "done" : "TIMEOUT") reason=\(reason)")
+        let waitResult = sem.wait(timeout: .now() + waitSeconds)
+        let done = (waitResult == .success)
+        print("[lifecycle] perform teardown wait=\(done ? "done" : "TIMEOUT") reason=\(reason)")
         fflush(stdout)
+        if !done {
+            // Cleanup is still running on cleanupQueue; keep the teardown flag
+            // set and do not trigger respring/reinit over live kernel state.
+            self.logmsg("lifecycle teardown timed out (\(reason)); not reinitializing")
+            cleanupQueue.async { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.lifecycleTeardownInFlight = false
+                    self.logmsg("lifecycle teardown finished late (\(reason))")
+                    completion?()
+                    if reinitAfter && self.sceneIsActive {
+                        self.maybeReinitAfterLifecycle()
+                    }
+                }
+            }
+            return
+        }
         lifecycleTeardownInFlight = false
         self.logmsg("lifecycle teardown done (\(reason))")
         completion?()
-        if self.sceneIsActive {
+        if reinitAfter && self.sceneIsActive {
             self.maybeReinitAfterLifecycle()
         }
     }
@@ -983,7 +1044,7 @@ final class laramgr: ObservableObject {
             return
         }
         // libkrw port: requires RemoteCall to launchd (disabled).
-        rcLastError = "stash KRW disabled in data-only libkrw port (RemoteCall unsupported)"
+        rcLastError = L("stash KRW disabled in data-only libkrw port (RemoteCall unsupported)")
         logmsg("(libkrw) stash KRW disabled (RemoteCall unsupported)")
         completion?(false)
     }
